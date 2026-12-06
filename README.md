@@ -13,19 +13,19 @@ La PSP no soporta el cifrado TLS moderno, así que no puede hablar con WhatsApp 
 
 | | |
 |---|---|
-| 💬 **Chats** | Lista de chats con vista previa, hora, contador de no leídos y chats nuevos resaltados. Los mensajes llegan en 1-2 s |
-| ⌨️ **Teclado propio** | QWERTY con cruceta, mayúsculas, números, tildes, ñ y emoticonos. Guarda el borrador |
-| 🖼️ **Fotos** | Ver las que te envían a pantalla completa y enviar las de la Memory Stick con pie de foto |
-| 🎬 **Vídeos** | Reproducción con sonido en baja calidad y envío desde la Memory Stick (se convierten a MP4) |
-| 🎙️ **Notas de voz** | Grabar con el micrófono de la PSP 3000 y escuchar las recibidas |
-| 📝 **Voz a texto** | Transcribe tus notas antes de enviarlas y las que recibes, con Whisper **en local** |
-| 🙂 **Stickers** | Se guardan solos los que recibes; panel para enviarlos, los más usados primero |
-| 📞 **Llamadas** | Aviso de llamada entrante: rechazar o rechazar enviando un mensaje automático |
-| 👍 **Reacciones** | Ver las reacciones de cada mensaje y reaccionar |
-| 🔍 **Búsqueda** | Buscar en todos tus chats por nombre |
-| ⭐ **Favoritos** | Fijar chats arriba del todo |
-| ✓✓ **Estado** | Enviado / entregado / leído en tus mensajes |
-| 🔋 **Extras** | Hora y batería en la cabecera, reconexión automática, ayuda integrada y carátula en el XMB |
+| **Chats** | Lista de chats con vista previa, hora, contador de no leídos y chats nuevos resaltados. Los mensajes llegan en 1-2 s |
+| **Teclado propio** | QWERTY con cruceta, mayúsculas, números, tildes, ñ y emoticonos. Guarda el borrador |
+| **Fotos** | Ver las que te envían a pantalla completa y enviar las de la Memory Stick con pie de foto |
+| **Vídeos** | Reproducción con sonido en baja calidad y envío desde la Memory Stick (se convierten a MP4) |
+| **Notas de voz** | Grabar con el micrófono de la PSP 3000 y escuchar las recibidas |
+| **Voz a texto** | Transcribe tus notas antes de enviarlas y las que recibes, con Whisper **en local** |
+| **Stickers** | Se guardan solos los que recibes; panel para enviarlos, los más usados primero |
+| **Llamadas** | Aviso de llamada entrante: rechazar o rechazar enviando un mensaje automático |
+| **Reacciones** | Ver las reacciones de cada mensaje y reaccionar |
+| **Búsqueda** | Buscar en todos tus chats por nombre |
+| **Favoritos** | Fijar chats arriba del todo |
+| **Estado de mensajes** | Enviado / entregado / leído en tus mensajes |
+| **Extras** | Hora y batería en la cabecera, reconexión automática, ayuda integrada y carátula en el XMB |
 
 ## Cómo funciona
 
@@ -44,6 +44,7 @@ La PSP no soporta el cifrado TLS moderno, así que no puede hablar con WhatsApp 
 
 - **PSP** con custom firmware (probado en PSP 3000 con ARK-4). Grabar notas de voz necesita el micrófono de la PSP 3000.
 - **Portátil con Linux** (probado en Ubuntu 24.04) con **Node.js 18 o superior**, `hostapd` y Wi-Fi.
+  - **¿Y Windows?** El servidor (`server/`) es Node.js y debería funcionar igual en Windows, y el EBOOT se compila con Docker Desktop. Lo que es solo de Linux es `hotspot.sh` y los servicios de `install-services.sh`. En Windows habría que crear la red con la **zona con cobertura inalámbrica móvil** en 2.4 GHz, que usa otra IP (`192.168.137.1`), así que habría que cambiar `SERVER_IP` en `psp/main.c` y permitir esa red en `allowedAddr` de `server/index.js`. No está probado.
 - **Docker**, para compilar el homebrew con la imagen [`pspdev/pspdev`](https://hub.docker.com/r/pspdev/pspdev).
 - Una cuenta de WhatsApp en el móvil, para vincular el portátil como dispositivo.
 

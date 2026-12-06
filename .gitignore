@@ -1,0 +1,21 @@
+# --- Datos privados: NUNCA subir ---
+secret.key
+server/.wwebjs_auth/
+server/.wwebjs_cache/
+server/favorites.json
+server/stickers/
+
+# --- Descargas y dependencias (se instalan solas) ---
+server/node_modules/
+server/.modelos/
+
+# --- Compilación de la PSP (el EBOOT lleva la clave dentro) ---
+psp/*.o
+psp/*.elf
+psp/*.prx
+psp/*.PBP
+psp/PARAM.SFO
+
+# --- Varios ---
+*.log
+.DS_Store

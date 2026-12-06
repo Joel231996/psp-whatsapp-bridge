@@ -1,0 +1,20 @@
+{
+  "name": "psp-whatsapp-bridge",
+  "version": "1.0.0",
+  "description": "Puente HTTP en texto plano entre una PSP y WhatsApp (whatsapp-web.js)",
+  "main": "index.js",
+  "private": true,
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.0.2",
+    "ffmpeg-static": "^5.2.0",
+    "qrcode-terminal": "^0.12.0",
+    "sharp": "^0.33.5",
+    "whatsapp-web.js": "^1.26.0"
+  }
+}

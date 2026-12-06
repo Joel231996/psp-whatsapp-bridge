@@ -36,7 +36,13 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_HEAP_SIZE_KB(-1024);
 
 /* ---------------- Configuracion ---------------- */
+/* El servidor es el portatil que da el hotspot, es decir, la puerta de enlace de la PSP:
+ * 10.42.0.1 con hotspot.sh en Linux, 192.168.137.1 con la zona movil de Windows.
+ * Se detecta solo al conectar. Para forzar una IP: make SERVER_IP=192.168.1.50 */
+#ifndef SERVER_IP
 #define SERVER_IP       "10.42.0.1"
+#define SERVER_IP_AUTO  1
+#endif
 #define SERVER_PORT     8080
 #define WIFI_SSID       "PSP24"
 #ifndef PSP_KEY
@@ -312,6 +318,7 @@ static void draw_toast(const char *msg, u32 color)
 /* ---------------- Red ---------------- */
 static int g_profile = 1;
 static char g_ip[16] = "";
+static char g_server_ip[16] = SERVER_IP;
 
 static int find_profile(void)
 {
@@ -410,6 +417,12 @@ static int net_connect_loop(void)
                     memset(&info, 0, sizeof(info));
                     if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0)
                         snprintf(g_ip, sizeof(g_ip), "%s", info.ip);
+#ifdef SERVER_IP_AUTO
+                    memset(&info, 0, sizeof(info));
+                    if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_GATEWAY, &info) == 0 &&
+                        info.gateway[0] >= '1' && info.gateway[0] <= '9' && strcmp(info.gateway, "0.0.0.0") != 0)
+                        snprintf(g_server_ip, sizeof(g_server_ip), "%s", info.gateway);
+#endif
                     return 1;
                 }
                 draw_connect_screen();
@@ -477,7 +490,7 @@ static int http_request_ex(const char *method, const char *path, const char *bod
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons(SERVER_PORT);
-    addr.sin_addr.s_addr = parse_ipv4(SERVER_IP);
+    addr.sin_addr.s_addr = parse_ipv4(g_server_ip);
 
     if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) { close(s); return -2; }
 
@@ -485,7 +498,7 @@ static int http_request_ex(const char *method, const char *path, const char *bod
                   "%s %s HTTP/1.0\r\nHost: %s:%d\r\nUser-Agent: PSPWhatsApp/1.1\r\n"
                   "Content-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\n"
                   "X-PSP-Key: %s\r\nConnection: close\r\n\r\n",
-                  method, path, SERVER_IP, SERVER_PORT, bodylen, PSP_KEY);
+                  method, path, g_server_ip, SERVER_PORT, bodylen, PSP_KEY);
     if (send_all(s, hdr, hl, NULL) < 0 || (bodylen > 0 && send_all(s, body, bodylen, prog) < 0)) {
         close(s); return -3;
     }

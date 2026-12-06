@@ -7,6 +7,9 @@ ifeq ($(PSP_KEY),)
 $(error Falta ../secret.key (la crea el proyecto; compila desde la raiz montada))
 endif
 CFLAGS  = -O2 -G0 -Wall -DPSP_KEY=\"$(PSP_KEY)\"
+ifneq ($(SERVER_IP),)
+CFLAGS += -DSERVER_IP=\"$(SERVER_IP)\"
+endif
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
 ASFLAGS = $(CFLAGS)
 

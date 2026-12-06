@@ -29,7 +29,8 @@
  *   POST /react?id=<idMensaje>&e=<0..6> -> reacciona (0 +1, 1 corazon, 2 risa, 3 sorpresa, 4 triste, 5 gracias, 6 quitar)
  *   GET  /video?id=<idMensaje> -> "OK <fps> <w> <h> <frames> <bytesAudio>\n" + audio mu-law + frames (u32 LE tam + JPEG)
  *
- * Seguridad: solo se aceptan conexiones del hotspot (10.42.0.x) o del propio portátil, y todas
+ * Seguridad: solo se aceptan conexiones del hotspot (10.42.0.x en Linux, 192.168.137.x en Windows)
+ * o del propio portátil, y todas
  * las peticiones deben llevar la cabecera "X-PSP-Key" con la clave de ../secret.key (va dentro del EBOOT).
  *
  * <idx> es la posición en la última lista devuelta por /chats.
@@ -55,7 +56,11 @@ if (!require('fs').existsSync(SECRET_FILE)) {
 const SECRET = require('fs').readFileSync(SECRET_FILE, 'utf8').trim();
 function allowedAddr(a) {
   a = String(a || '').replace(/^::ffff:/, '');
-  return a === '127.0.0.1' || a === '::1' || a.startsWith('10.42.0.');
+  // 10.42.0.x: hotspot.sh (Linux) · 192.168.137.x: zona con cobertura móvil de Windows
+  // Se pueden añadir más redes con la variable PSP_REDES="192.168.1.,172.20.10."
+  const extra = (process.env.PSP_REDES || '').split(',').map((x) => x.trim()).filter(Boolean);
+  return a === '127.0.0.1' || a === '::1' || a.startsWith('10.42.0.') || a.startsWith('192.168.137.') ||
+    extra.some((p) => a.startsWith(p));
 }
 const PSP_W = 480, PSP_H = 272;
 

@@ -43,12 +43,12 @@ La PSP no soporta el cifrado TLS moderno, así que no puede hablar con WhatsApp 
 ## Requisitos
 
 - **PSP** con custom firmware (probado en PSP 3000 con ARK-4). Grabar notas de voz necesita el micrófono de la PSP 3000.
-- **Portátil con Linux** (probado en Ubuntu 24.04) con **Node.js 18 o superior**, `hostapd` y Wi-Fi.
-  - **¿Y Windows?** El servidor (`server/`) es Node.js y debería funcionar igual en Windows, y el EBOOT se compila con Docker Desktop. Lo que es solo de Linux es `hotspot.sh` y los servicios de `install-services.sh`. En Windows habría que crear la red con la **zona con cobertura inalámbrica móvil** en 2.4 GHz, que usa otra IP (`192.168.137.1`), así que habría que cambiar `SERVER_IP` en `psp/main.c` y permitir esa red en `allowedAddr` de `server/index.js`. No está probado.
+- **Portátil con Linux** (probado en Ubuntu 24.04) **o Windows**, con **Node.js 18 o superior** y Wi-Fi (en Linux, además, `hostapd`).
+  - También funciona en **Windows 10/11**: mira [Instalación en Windows](#instalación-en-windows) (sin probar a fondo).
 - **Docker**, para compilar el homebrew con la imagen [`pspdev/pspdev`](https://hub.docker.com/r/pspdev/pspdev).
 - Una cuenta de WhatsApp en el móvil, para vincular el portátil como dispositivo.
 
-## Instalación
+## Instalación en Linux
 
 ### 1. Servidor
 
@@ -106,6 +106,45 @@ sudo systemctl start psp-hotspot psp-whatsapp
 sudo systemctl enable psp-hotspot psp-whatsapp   # arrancar al encender
 ```
 
+## Instalación en Windows
+
+> El servidor y la PSP están preparados para Windows, pero esta parte está menos probada que la de Linux.
+
+**1. Servidor.** Instala [Node.js](https://nodejs.org/) (18 o superior) y, en PowerShell, dentro de la carpeta del proyecto:
+
+```powershell
+cd server
+npm install --onnxruntime-node-install-cuda=skip
+npm start
+```
+
+Escanea el QR igual que en Linux. Si Windows pregunta por el **Firewall**, permite el acceso en **redes privadas**: si no, la PSP no podrá conectarse.
+
+**2. Red para la PSP.** Ve a **Configuración → Red e Internet → Zona con cobertura inalámbrica móvil**:
+- Comparte tu conexión **por Wi-Fi**.
+- En **Editar**, pon de nombre `PSP24`, una contraseña y la banda **2,4 GHz**.
+- Actívala.
+
+Windows le da al portátil la IP `192.168.137.1`. No hace falta configurar nada más: la PSP detecta sola la IP del portátil y el servidor ya acepta esa red.
+
+> La PSP solo habla 802.11b. Algunas tarjetas Wi-Fi no lo permiten en la zona con cobertura de Windows. Si la PSP no ve la red, la solución es un adaptador Wi-Fi USB sencillo.
+
+**3. Compilar el EBOOT** con [Docker Desktop](https://www.docker.com/products/docker-desktop/), en PowerShell desde la raíz del proyecto:
+
+```powershell
+docker run --rm -v "${PWD}:/src" -w /src/psp pspdev/pspdev:latest make
+```
+
+**4. En la PSP**, igual que en Linux: crea la conexión a `PSP24`, copia `psp\EBOOT.PBP` a `ms0:/PSP/GAME/PSPWhatsApp/` y ábrelo.
+
+`hotspot.sh` e `install-services.sh` son solo para Linux. En Windows basta con dejar abierta la ventana de `npm start`.
+
+### Otras redes
+
+Por defecto la PSP se conecta a su **puerta de enlace** (el aparato que le da la Wi-Fi), y el servidor solo acepta las redes `10.42.0.x` y `192.168.137.x`. Si tu montaje es distinto:
+- Para fijar la IP del servidor en el EBOOT: `make SERVER_IP=192.168.1.50`
+- Para permitir otra red en el servidor: `PSP_REDES="192.168.1." npm start`
+
 ## Controles
 
 | Pantalla | Controles |
@@ -118,7 +157,7 @@ Dentro de la app, **□ en la lista de chats** abre la ayuda completa.
 
 ## Seguridad y privacidad
 
-- El servidor **solo acepta conexiones del hotspot** (10.42.0.x) y del propio portátil.
+- El servidor **solo acepta conexiones del hotspot** (10.42.0.x en Linux, 192.168.137.x en Windows) y del propio portátil.
 - Cada petición debe llevar la **clave secreta** de `secret.key`, que va compilada dentro del EBOOT.
 - La transcripción de voz se hace **en el portátil**: ningún audio se envía a servicios externos.
 - La conexión entre la PSP y el portátil va en HTTP sin cifrar (la PSP no soporta TLS moderno), así que está pensada **solo para una red local tuya**.

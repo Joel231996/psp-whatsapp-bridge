@@ -17,7 +17,7 @@ BUILD_PRX = 1
 
 LIBDIR  =
 LDFLAGS =
-LIBS    = -lturbojpeg -lpspgu -lpsputility -lpspwlan -lpsprtc -lpspaudio -lpsppower -lm
+LIBS    = -lturbojpeg -lpspusb -lpspusbcam -lpspgu -lpsputility -lpspwlan -lpsprtc -lpspaudio -lpsppower -lm
 
 EXTRA_TARGETS   = EBOOT.PBP
 PSP_EBOOT_TITLE = PSP WhatsApp

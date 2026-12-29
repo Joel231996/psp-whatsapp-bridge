@@ -22,6 +22,10 @@
 #include <strings.h>
 #include <malloc.h>
 #include <psppower.h>
+#include <pspusb.h>
+#include <pspusbacc.h>
+#include <pspusbcam.h>
+#include <psputility_usbmodules.h>
 #include <turbojpeg.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -31,9 +35,9 @@
 #include <stdlib.h>
 #include <stdarg.h>
 
-PSP_MODULE_INFO("PSPWhatsApp", PSP_MODULE_USER, 1, 4);
+PSP_MODULE_INFO("PSPWhatsApp", PSP_MODULE_USER, 1, 5);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
-PSP_HEAP_SIZE_KB(-1024);
+PSP_HEAP_SIZE_KB(-4096);   /* deja sitio para cargar los modulos de la camara USB */
 
 /* ---------------- Configuracion ---------------- */
 /* El servidor es el portatil que da el hotspot, es decir, la puerta de enlace de la PSP:
@@ -379,7 +383,7 @@ static void draw_connect_screen(void)
     text((COLS - 12) / 2, 18, COL_TEXT, COL_BG, "PSP WhatsApp");
     textf((COLS - (int)strlen(g_conn_msg) - 2) / 2, 21, COL_DIM, COL_BG, "%c %s", spin[g_spin & 3], g_conn_msg);
     if (*g_conn_sub) text((COLS - strlen(g_conn_sub)) / 2, 23, COL_YELLOW, COL_BG, g_conn_sub);
-    text((COLS - 22) / 2, ROWS - 2, COL_DIM, COL_BG, "START salir   v1.4");
+    text((COLS - 22) / 2, ROWS - 2, COL_DIM, COL_BG, "START salir   v1.5");
     frame_end();
     g_spin++;
 }
@@ -2032,7 +2036,7 @@ static void scan_pictures(void)
 
 static void draw_gallery(int sel, int top, const char *toast)
 {
-    static const char *hints[] = { "Arr/Abj", "Moverse", "X", "Ver y enviar", "L/R", "Pagina", "O", "Volver al chat", NULL };
+    static const char *hints[] = { "Arr/Abj", "Moverse", "X", "Ver y enviar", "[]", "Camara", "L/R", "Pagina", "O", "Volver", NULL };
     int i, rows = (ROWS - 3 - LIST_TOP) / 2;
     char sub[48];
 
@@ -2044,6 +2048,7 @@ static void draw_gallery(int sel, int top, const char *toast)
     if (g_npics == 0) {
         text(3, LIST_TOP + 2, COL_DIM, COL_BG, "No hay fotos ni videos en la Memory Stick.");
         text(3, LIST_TOP + 4, COL_DIM, COL_BG, "Busco en DCIM, PICTURE, PSP/PHOTO, VIDEO y MP_ROOT");
+        text(3, LIST_TOP + 7, COL_ACCENT, COL_BG, "Pulsa [] para hacer una foto con la camara Go!Cam");
     }
     for (i = 0; i < rows && top + i < g_npics; i++) {
         Pic *pc = &g_pics[top + i];
@@ -2136,6 +2141,339 @@ static int send_picture(int chat, const Pic *pc)
     return sent;
 }
 
+/* ---------- Camara Go!Cam (USB) ----------
+ * Visor a 480x272 en modo video y foto en modo still a 1280x960.
+ * Todo se lee sin bloquear: si la camara se mueve o se desconecta, se avisa y se
+ * espera a que vuelva, en vez de salir. */
+#define CAM_FRAME_MAX  (64 * 1024)
+#define CAM_STILL_MAX  (768 * 1024)
+#define CAM_WORK_SIZE  (68 * 1024)
+#define CAM_DIR        "ms0:/DCIM/PSPWA"
+
+static u8 *g_cam_frame = NULL, *g_cam_keep = NULL, *g_cam_work = NULL, *g_cam_still = NULL;
+static int g_cam_keep_len = 0;
+static int g_cam_acc = 0, g_cam_cam = 0;   /* modulos USB cargados */
+static int g_cam_frames = 0, g_cam_bad = 0, g_cam_code = 0;
+
+static int usb_ok(int r) { return r >= 0 || (unsigned)r == PSP_USB_ERROR_ALREADY_DONE; }
+
+static void cam_stop(void)
+{
+    if (g_cam_cam) sceUsbCamStopVideo();    /* sin el modulo cargado, llamarla cuelga la PSP */
+    sceUsbDeactivate(PSP_USBCAM_PID);
+    sceUsbStop(PSP_USBCAMMIC_DRIVERNAME, 0, 0);
+    sceUsbStop(PSP_USBCAM_DRIVERNAME, 0, 0);
+    sceUsbStop(PSP_USBACC_DRIVERNAME, 0, 0);
+    sceUsbStop(PSP_USBBUS_DRIVERNAME, 0, 0);
+}
+
+static int cam_start(void)
+{
+    int r;
+    if (!g_cam_frame) g_cam_frame = memalign(64, CAM_FRAME_MAX);
+    if (!g_cam_keep) g_cam_keep = memalign(64, CAM_FRAME_MAX);
+    if (!g_cam_work) g_cam_work = memalign(64, CAM_WORK_SIZE);
+    if (!g_cam_frame || !g_cam_keep || !g_cam_work) { copy(g_err, "Sin memoria para la camara", sizeof(g_err)); return 0; }
+    if (!g_cam_acc) {
+        r = sceUtilityLoadUsbModule(PSP_USB_MODULE_ACC);
+        if (r < 0) { snprintf(g_err, sizeof(g_err), "No carga el modulo USB (%08X)", (unsigned)r); return 0; }
+        g_cam_acc = 1;
+    }
+    if (!g_cam_cam) {
+        r = sceUtilityLoadUsbModule(PSP_USB_MODULE_CAM);
+        if (r < 0) { snprintf(g_err, sizeof(g_err), "No carga el modulo de camara (%08X)", (unsigned)r); return 0; }
+        g_cam_cam = 1;
+    }
+    if (!usb_ok(r = sceUsbStart(PSP_USBBUS_DRIVERNAME, 0, 0)) ||
+        !usb_ok(r = sceUsbStart(PSP_USBACC_DRIVERNAME, 0, 0)) ||
+        !usb_ok(r = sceUsbStart(PSP_USBCAM_DRIVERNAME, 0, 0)) ||
+        !usb_ok(r = sceUsbStart(PSP_USBCAMMIC_DRIVERNAME, 0, 0)) ||
+        !usb_ok(r = sceUsbActivate(PSP_USBCAM_PID))) {
+        snprintf(g_err, sizeof(g_err), "No se pudo iniciar la camara (%08X)", (unsigned)r);
+        cam_stop();
+        return 0;
+    }
+    return 1;
+}
+
+static int cam_connected(void) { return (sceUsbGetState() & PSP_USB_CONNECTION_ESTABLISHED) != 0; }
+
+/* Tamano de fotograma aceptado por la camara (el primero que funcione) */
+static int g_cam_fsize = 32 * 1024;
+
+/* Registro de intentos, para verlo en pantalla si nada funciona */
+#define CAM_TRIES 8
+static char g_cam_log[CAM_TRIES][64];
+static int g_cam_nlog = 0;
+
+static int cam_video_try(int ex, int fsize, int fps, int res)
+{
+    int r, rs = 0;
+    if (!ex) {
+        PspUsbCamSetupVideoParam v;
+        memset(&v, 0, sizeof(v));
+        v.size = sizeof(v);
+        v.resolution = res;
+        v.framerate = fps;
+        v.wb = PSP_USBCAM_WB_AUTO;
+        v.saturation = 125;
+        v.brightness = 100;
+        v.contrast = 64;
+        v.sharpness = 0;
+        v.effectmode = PSP_USBCAM_EFFECTMODE_NORMAL;
+        v.framesize = fsize;
+        v.evlevel = PSP_USBCAM_EVLEVEL_0_0;
+        r = sceUsbCamSetupVideo(&v, g_cam_work, CAM_WORK_SIZE);
+    } else {
+        PspUsbCamSetupVideoExParam v;
+        memset(&v, 0, sizeof(v));
+        v.size = sizeof(v);
+        v.unk = 9;
+        v.resolution = res;
+        v.framerate = fps;
+        v.unk2 = 2;
+        v.unk3 = 3;
+        v.wb = PSP_USBCAM_WB_AUTO;
+        v.saturation = 125;
+        v.brightness = 100;
+        v.contrast = 64;
+        v.sharpness = 0;
+        v.unk5 = 1;
+        v.effectmode = PSP_USBCAM_EFFECTMODE_NORMAL;
+        v.unk7 = 1;
+        v.unk8 = 10;
+        v.unk9 = 2;
+        v.unk10 = 500;
+        v.unk11 = 1000;
+        v.framesize = fsize;
+        v.evlevel = PSP_USBCAM_EVLEVEL_0_0;
+        r = sceUsbCamSetupVideoEx(&v, g_cam_work, CAM_WORK_SIZE);
+    }
+    if (r >= 0) {
+        sceUsbCamAutoImageReverseSW(1);
+        rs = sceUsbCamStartVideo();
+    }
+    if (g_cam_nlog < CAM_TRIES)
+        snprintf(g_cam_log[g_cam_nlog++], 64, "%s res %d fps %d %2dKB: setup %08X start %08X",
+                 ex ? "Ex " : "Std", res, fps, fsize / 1024, (unsigned)r, (unsigned)rs);
+    if (r < 0) { g_cam_code = r; return 0; }
+    if (rs < 0) { g_cam_code = rs; sceUsbCamStopVideo(); return 0; }
+    g_cam_fsize = fsize;
+    return 1;
+}
+
+/* Prueba varias configuraciones: no todas las camaras/firmwares aceptan las mismas */
+static int cam_video_start(void)
+{
+    static const struct { char ex, fps, res; int kb; } t[CAM_TRIES] = {
+        { 0, PSP_USBCAM_FRAMERATE_30_FPS, PSP_USBCAM_RESOLUTION_480_272, 32 },
+        { 0, PSP_USBCAM_FRAMERATE_15_FPS, PSP_USBCAM_RESOLUTION_480_272, 32 },
+        { 0, PSP_USBCAM_FRAMERATE_15_FPS, PSP_USBCAM_RESOLUTION_320_240, 32 },
+        { 0, PSP_USBCAM_FRAMERATE_15_FPS, PSP_USBCAM_RESOLUTION_160_120, 20 },
+        { 1, PSP_USBCAM_FRAMERATE_30_FPS, PSP_USBCAM_RESOLUTION_EX_480_272, 32 },
+        { 1, PSP_USBCAM_FRAMERATE_15_FPS, PSP_USBCAM_RESOLUTION_EX_480_272, 32 },
+        { 1, PSP_USBCAM_FRAMERATE_15_FPS, PSP_USBCAM_RESOLUTION_EX_320_240, 32 },
+        { 0, PSP_USBCAM_FRAMERATE_15_FPS, PSP_USBCAM_RESOLUTION_480_272, 64 } };
+    int i;
+    g_cam_nlog = 0;
+    for (i = 0; i < CAM_TRIES; i++) if (cam_video_try(t[i].ex, t[i].kb * 1024, t[i].fps, t[i].res)) return 1;
+    return 0;
+}
+
+/* Foto a 1280x960. Si el modo foto falla, se queda el ultimo fotograma del visor. */
+static int cam_snap(const u8 **jpg, int *len)
+{
+    PspUsbCamSetupStillParam s;
+    SceInt64 t0;
+    int n = -1, rf = 0;
+
+    sceUsbCamGetReverseMode(&rf);          /* la misma orientacion que el visor */
+    sceUsbCamStopVideo();
+    if (!g_cam_still) g_cam_still = memalign(64, CAM_STILL_MAX);
+    if (g_cam_still) {
+        memset(&s, 0, sizeof(s));
+        s.size = sizeof(s);
+        s.resolution = PSP_USBCAM_RESOLUTION_1280_960;
+        s.jpegsize = CAM_STILL_MAX;
+        s.reverseflags = rf;
+        s.delay = PSP_USBCAM_NODELAY;
+        s.complevel = 10;
+        if (sceUsbCamSetupStill(&s) >= 0 && sceUsbCamStillInput(g_cam_still, CAM_STILL_MAX) >= 0) {
+            t0 = sceKernelGetSystemTimeWide();
+            while ((n = sceUsbCamStillPollInputEnd()) == 0 && sceKernelGetSystemTimeWide() - t0 < 8000000)
+                sceKernelDelayThread(20000);
+            if (n <= 0) sceUsbCamStillCancelInput();
+        }
+    }
+    if (n > 0) { *jpg = g_cam_still; *len = n; return 1; }
+    if (g_cam_keep_len > 0) { *jpg = g_cam_keep; *len = g_cam_keep_len; return 1; }
+    return 0;
+}
+
+static int cam_save(const u8 *jpg, int len, char *path, int max)
+{
+    ScePspDateTime t;
+    SceUID fd;
+    int w;
+    memset(&t, 0, sizeof(t));
+    sceRtcGetCurrentClockLocalTime(&t);
+    sceIoMkdir("ms0:/DCIM", 0777);
+    sceIoMkdir(CAM_DIR, 0777);
+    snprintf(path, max, CAM_DIR "/FOTO_%04u%02u%02u_%02u%02u%02u.JPG",
+             t.year % 10000u, t.month % 100u, t.day % 100u, t.hour % 100u, t.minute % 100u, t.second % 100u);
+    fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (fd < 0) return 0;
+    w = sceIoWrite(fd, jpg, len);
+    sceIoClose(fd);
+    return w == len;
+}
+
+static void draw_camera(int have, int w, int h, const char *msg, u32 col)
+{
+    static const char *hints[] = { "X", "Hacer foto", "O", "Volver", NULL };
+    frame_begin();
+    fill(0, 0, SCR_W, SCR_H, 0xFF000000);
+    if (have) blit_img(w, h);
+    else {
+        text((COLS - 20) / 2, 3, COL_DIM, 0xFF000000, "Esperando imagen...");
+        int i;
+        textf(2, 6, COL_DIM, 0xFF000000, "usb %04X  fotogramas %d  sin abrir %d  codigo %08X",
+              sceUsbGetState(), g_cam_frames, g_cam_bad, (unsigned)g_cam_code);
+        for (i = 0; i < g_cam_nlog; i++) text(2, 9 + i * 2, COL_TEXT, 0xFF000000, g_cam_log[i]);
+    }
+    draw_footer(hints);
+    if (msg) draw_toast(msg, col);
+    frame_end();
+}
+
+/* Hilo lector: la lectura bloqueante es la que funciona con la Go!Cam (la asincrona falla) */
+static volatile int g_cam_live = 0, g_cam_reading = 0, g_cam_new = 0, g_cam_quit = 0;
+static volatile int g_cam_new_len = 0;
+static volatile SceInt64 g_cam_last_ok = 0;
+static SceUID g_cam_th = -1;
+
+static int cam_thread(SceSize args, void *argp)
+{
+    while (!g_cam_quit) {
+        int n;
+        if (!g_cam_live) { sceKernelDelayThread(10000); continue; }
+        g_cam_reading = 1;
+        n = sceUsbCamReadVideoFrameBlocking(g_cam_frame, g_cam_fsize);
+        g_cam_reading = 0;
+        if (n > 0 && n <= CAM_FRAME_MAX) {
+            g_cam_frames++;
+            g_cam_last_ok = sceKernelGetSystemTimeWide();
+            if (!g_cam_new) { memcpy(g_cam_keep, g_cam_frame, n); g_cam_new_len = n; g_cam_new = 1; }
+        } else {
+            if (n < 0) g_cam_code = n;
+            sceKernelDelayThread(20000);
+        }
+    }
+    return 0;
+}
+
+/* Para el video y espera a que el hilo suelte la lectura */
+static void cam_pause(void)
+{
+    int i;
+    g_cam_live = 0;
+    sceUsbCamStopVideo();
+    for (i = 0; i < 100 && g_cam_reading; i++) sceKernelDelayThread(10000);
+}
+
+/* Devuelve 1 si se ha enviado una foto */
+static int camera_run(int chat)
+{
+    unsigned old, p;
+    int have = 0, w = 0, h = 0, live = 0, sent = 0;
+    SceInt64 now, t_state = 0, t_msg = 0, t_live = 0;
+    const char *msg = NULL;
+    u32 msg_col = COL_YELLOW;
+
+    g_err[0] = 0;
+    g_cam_keep_len = 0;
+    g_cam_frames = g_cam_bad = g_cam_code = 0;
+    draw_camera(0, 0, 0, "Encendiendo la camara...", COL_YELLOW);
+    if (!cam_start()) {
+        /* el error se queda en pantalla hasta pulsar O, para poder leerlo */
+        char e[sizeof(g_err)];
+        copy(e, g_err, sizeof(e));
+        g_err[0] = 0;
+        old = current_buttons();
+        while (g_running && !(read_pad(&old) & PSP_CTRL_CIRCLE)) draw_camera(0, 0, 0, e, COL_RED);
+        return 0;
+    }
+    g_cam_quit = 0; g_cam_live = 0; g_cam_new = 0;
+    g_cam_th = sceKernelCreateThread("cam_reader", cam_thread, 0x12, 0x4000, THREAD_ATTR_USER, 0);
+    if (g_cam_th >= 0) sceKernelStartThread(g_cam_th, 0, 0);
+    old = current_buttons();
+
+    while (g_running) {
+        now = sceKernelGetSystemTimeWide();
+        p = read_pad(&old);
+        if (p & PSP_CTRL_CIRCLE) break;
+
+        /* conexion: si se suelta el conector, se espera a que vuelva */
+        if (now - t_state > 300000) {
+            t_state = now;
+            if (!cam_connected()) {
+                if (live) { cam_pause(); live = 0; }
+                msg = "Conecta la camara (o ajustala bien)"; msg_col = COL_YELLOW; t_msg = 0;
+            } else if (!live) {
+                if (cam_video_start()) { live = 1; t_live = now; g_cam_last_ok = now; g_cam_live = 1; if (!t_msg) msg = NULL; }
+                else { msg = "La camara no responde, reintentando..."; msg_col = COL_RED; t_msg = 0; }
+            }
+        }
+
+        if (g_cam_new) {
+            if (!decode_jpeg(g_cam_keep, g_cam_new_len, &w, &h)) g_cam_bad++;
+            else { have = 1; g_cam_keep_len = g_cam_new_len; }
+            if (!have) g_cam_keep_len = 0;
+            g_cam_new = 0;
+        }
+        /* 4 s sin fotogramas: se reinicia el video sin salir */
+        if (live && now - g_cam_last_ok > 4000000 && now - t_live > 4000000) { cam_pause(); live = 0; t_state = 0; }
+
+        if ((p & PSP_CTRL_CROSS) && live) {
+            const u8 *jpg = NULL;
+            int len = 0;
+            char path[sizeof(g_pics[0].path)];
+            Pic pc;
+            draw_camera(have, w, h, "Haciendo la foto...", COL_ACCENT);
+            cam_pause();
+            live = 0;
+            if (!cam_snap(&jpg, &len)) { msg = "No se pudo hacer la foto"; msg_col = COL_RED; t_msg = now; }
+            else if (!cam_save(jpg, len, path, sizeof(path))) { msg = "No se pudo guardar en la Memory Stick"; msg_col = COL_RED; t_msg = now; }
+            else {
+                copy(pc.path, path, sizeof(pc.path));
+                pc.size = len;
+                draw_camera(have, w, h, "Preparando foto...", COL_ACCENT);
+                if (send_picture(chat, &pc)) { sent = 1; break; }
+                msg = g_err[0] ? g_err : "Foto guardada en la galeria";
+                msg_col = g_err[0] ? COL_RED : COL_ACCENT;
+                t_msg = sceKernelGetSystemTimeWide();
+                have = 0;
+            }
+            g_cam_keep_len = 0;
+            old = current_buttons();
+            t_state = 0;                          /* vuelve a poner el visor */
+        }
+
+        if (t_msg && now - t_msg > 3000000) { if (msg == g_err) g_err[0] = 0; msg = NULL; t_msg = 0; }
+        draw_camera(have, w, h, msg, msg_col);
+    }
+    cam_pause();
+    g_cam_quit = 1;
+    if (g_cam_th >= 0) {
+        SceUInt tmo = 1000000;
+        if (sceKernelWaitThreadEnd(g_cam_th, &tmo) < 0) sceKernelTerminateThread(g_cam_th);
+        sceKernelDeleteThread(g_cam_th);
+        g_cam_th = -1;
+    }
+    cam_stop();
+    return sent;
+}
+
 static int gallery_run(int chat)
 {
     unsigned old, p;
@@ -2160,6 +2498,14 @@ static int gallery_run(int chat)
         if (sel < top) top = sel;
         if (sel >= top + rows) top = sel - rows + 1;
         if (p & PSP_CTRL_CIRCLE) break;
+        if (p & PSP_CTRL_SQUARE) {
+            if (camera_run(chat)) { sent = 1; break; }
+            draw_chat(0, "Buscando fotos y videos...");
+            scan_pictures();                  /* la foto nueva sale la primera */
+            sel = top = 0;
+            old = current_buttons();
+            opened = sceKernelGetSystemTimeWide();
+        }
         if ((p & PSP_CTRL_CROSS) && g_npics > 0) {
             g_err[0] = 0;
             draw_gallery(sel, top, is_video(g_pics[sel].path) ? "Subiendo y convirtiendo video..." : "Preparando imagen...");
@@ -2195,14 +2541,14 @@ static void help_screen(void)
         { "/\\", "Buscar chat" }, { "O", "Quitar busqueda" }, { "L / R", "Pasar pagina" }, { "START", "Salir" }, { "", NULL } };
     static const HelpLine chat[] = {
         { "Arr/Abj", "Elegir mensaje" }, { "X", "Escribir" }, { "[]", "Foto / audio / video" }, { "SELECT", "Reaccionar" },
-        { "R", "Mantener: nota de voz" }, { "L", "Enviar foto o video" }, { "/\\", "Recargar" },
+        { "R", "Mantener: nota de voz" }, { "L", "Foto, video o camara" }, { "/\\", "Recargar" },
         { "O", "Volver" }, { "", NULL } };
     static const HelpLine teclado[] = {
         { "Cruceta", "Moverse por teclas" }, { "X", "Escribir tecla" }, { "[]", "Borrar" },
         { "/\\", "Espacio" }, { "L", "abc / ABC / 123" }, { "SELECT", "Teclado de la PSP" },
         { "R", "Stickers" }, { "START", "Enviar" }, { "O", "Salir (guarda texto)" }, { "", NULL } };
     static const HelpLine otros[] = {
-        { "X", "Enviar foto / pausa" }, { "/\\", "Pie de foto" }, { "O", "Cancelar / parar" },
+        { "[]", "Galeria: camara" }, { "X", "Enviar foto / pausa" }, { "/\\", "Pie de foto" }, { "O", "Cancelar / parar" },
         { "/\\", "Audio: pasar a texto" }, { "Arr/Abj", "Opcion en llamada" }, { "v", "Enviado" }, { "vv", "Entregado" },
         { "vv", "Leido (en azul)" }, { "", NULL } };
     static const char *hints[] = { "O", "Volver", NULL };
@@ -2216,7 +2562,7 @@ static void help_screen(void)
         help_card(35, 4, 32, 12, "DENTRO DE UN CHAT", chat);
         help_card(1, 18, 32, 12, "TECLADO", teclado);
         help_card(35, 18, 32, 12, "FOTOS, AUDIO Y MAS", otros);
-        text(35 + 9, 18 + 2 + 7, COL_BLUE, COL_BAR, "Leido (en azul)");
+        text(35 + 9, 18 + 2 + 8, COL_BLUE, COL_BAR, "Leido (en azul)");
         draw_footer(hints);
         frame_end();
     }

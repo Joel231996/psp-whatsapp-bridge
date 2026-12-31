@@ -21,8 +21,11 @@ PSK="${PSK:-$(nmcli -s -g 802-11-wireless-security.psk con show Hotspot 2>/dev/n
 
 nmcli con down Hotspot >/dev/null 2>&1 || true
 
-CUR=$(iw dev "$PHY_IF" info | awk '/channel/{print $2}')
-[ "$CUR" = "$CHANNEL" ] || echo "AVISO: $PHY_IF esta en canal $CUR, no $CHANNEL. Fija el 2.4 GHz del router en $CHANNEL."
+# El hotspot tiene que ir en el mismo canal que la Wi-Fi de casa: se usa el de ahora si es de 2,4 GHz
+cur_channel() { iw dev "$PHY_IF" info 2>/dev/null | awk '/channel/{print $2; exit}'; }
+CUR=$(cur_channel || true)
+if [ -n "$CUR" ] && [ "$CUR" -ge 1 ] && [ "$CUR" -le 14 ]; then CHANNEL=$CUR
+elif [ -n "$CUR" ]; then echo "AVISO: $PHY_IF esta en 5 GHz (canal $CUR); el hotspot va en $CHANNEL y puede fallar."; fi
 
 iw dev "$AP_IF" info >/dev/null 2>&1 || iw dev "$PHY_IF" interface add "$AP_IF" type __ap
 nmcli dev set "$AP_IF" managed no >/dev/null 2>&1 || true
@@ -49,6 +52,7 @@ chmod 600 "$TMP/hostapd.conf"
 
 cleanup() {
   echo; echo "Parando hotspot..."
+  [ -n "${HOSTAPD_PID:-}" ] && kill "$HOSTAPD_PID" 2>/dev/null || true
   [ -n "${DNSMASQ_PID:-}" ] && kill "$DNSMASQ_PID" 2>/dev/null || true
   ip addr flush dev "$AP_IF" 2>/dev/null || true
   rm -rf "$TMP"
@@ -61,4 +65,17 @@ dnsmasq --no-daemon --port=0 --interface="$AP_IF" --bind-interfaces \
 DNSMASQ_PID=$!
 
 echo "Hotspot $SSID en $AP_IF ($IP), canal $CHANNEL. Ctrl+C para parar."
-hostapd "$TMP/hostapd.conf"
+hostapd "$TMP/hostapd.conf" &
+HOSTAPD_PID=$!
+
+# Vigilancia: si el router mueve la Wi-Fi de casa de canal, el hotspot se cae ("Failed to set
+# beacon parameters"). En ese caso se sale con error y systemd lo vuelve a levantar en el canal nuevo.
+sleep 15
+while sleep 10; do
+  kill -0 "$HOSTAPD_PID" 2>/dev/null || { echo "hostapd se ha parado: reiniciando hotspot"; exit 1; }
+  ip link show "$AP_IF" 2>/dev/null | grep -q "state UP\|LOWER_UP" || { echo "$AP_IF caido: reiniciando hotspot"; exit 1; }
+  NOW=$(cur_channel || true)
+  if [ -n "$NOW" ] && [ "$NOW" != "$CHANNEL" ] && [ "$NOW" -le 14 ]; then
+    echo "La Wi-Fi de casa ha pasado al canal $NOW: reiniciando hotspot"; exit 1
+  fi
+done
